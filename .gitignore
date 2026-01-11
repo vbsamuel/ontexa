@@ -1,0 +1,64 @@
+# Claude Code
+.claude/
+
+# Docker
+docker-compose.yml
+Dockerfile
+*.dockerfile
+
+# Node modules
+node_modules/
+
+# Build outputs
+dist/
+build/
+target/
+
+# Logs
+logs/
+*.log
+
+# Environment variables
+.env
+
+# Cache
+cache/
+*.cache
+
+# Vault data (optional - remove this line if you want to include vault data)
+vault.json
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+
+# Rust
+Cargo.lock
+target/
+
+# Go
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+vendor/
