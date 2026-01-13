@@ -9,16 +9,33 @@ if [ -f .env ]; then
     export $(grep -v '^#' .env | xargs)
 fi
 
+check_port() {
+    local name=$1
+    local host=$2
+    local port=$3
+    local retries=${4:-20}
+    local delay=${5:-1}
+    for i in $(seq 1 "$retries"); do
+        if nc -z "$host" "$port" 2>/dev/null; then
+            echo "✅ $name ready on $host:$port"
+            return 0
+        fi
+        sleep "$delay"
+    done
+    echo "❌ $name not ready on $host:$port"
+    return 1
+}
+
 # Start PostgreSQL (if not running via Docker)
 echo "Checking PostgreSQL..."
-if ! nc -z localhost 5432 2>/dev/null; then
-    echo "PostgreSQL not running. Please start it manually or use docker-compose."
-fi
+check_port "PostgreSQL" "localhost" 5432 || exit 1
 
 # Start Docker services (Redis, Neo4j, Ollama)
 echo "Starting Docker services..."
 docker-compose up -d
-sleep 5
+check_port "Redis" "localhost" 6379 || exit 1
+check_port "Neo4j" "localhost" 7687 || exit 1
+check_port "Ollama" "localhost" 11434 || exit 1
 
 # Start Go service
 echo "Starting Go service..."
@@ -27,7 +44,7 @@ go mod download
 go run main.go > ../logs/go-service.log 2>&1 &
 GO_PID=$!
 cd ..
-sleep 2
+check_port "Go Service" "localhost" 8081 || exit 1
 
 # Start Rust service
 echo "Starting Rust service..."
@@ -36,7 +53,7 @@ cargo build --release
 ./target/release/ranker-rust > ../logs/rust-service.log 2>&1 &
 RUST_PID=$!
 cd ..
-sleep 2
+check_port "Rust Service" "localhost" 8082 || exit 1
 
 # Install Python dependencies and start AI orchestrator
 echo "Starting AI Orchestrator..."
@@ -45,14 +62,14 @@ pip install -r requirements.txt --break-system-packages --quiet
 python main.py > ../../logs/python-service.log 2>&1 &
 PY_PID=$!
 cd ../..
-sleep 2
+check_port "AI Orchestrator" "localhost" 8084 || exit 1
 
 # Start React dev server
 echo "Starting React frontend..."
 npm install --silent
 npm run dev > logs/react-service.log 2>&1 &
 REACT_PID=$!
-sleep 5
+check_port "Frontend" "localhost" 5173 || exit 1
 
 echo ""
 echo "✅ ONTEXA V2.0 is running!"

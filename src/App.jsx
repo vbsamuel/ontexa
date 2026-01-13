@@ -9,58 +9,99 @@ const QUICK_PROMPTS = [
   'ALS clinical trials + omics overlap',
 ]
 
-const TOPIC_POSITIONS = [
-  { top: '6%', left: '10%' },
-  { top: '18%', left: '58%' },
-  { top: '45%', left: '4%' },
-  { top: '52%', left: '62%' },
-  { top: '72%', left: '28%' },
-  { top: '32%', left: '32%' },
-]
+const buildTruthVector = (dataset, terms = []) => {
+  if (!dataset || terms.length === 0) return []
+  const haystack = [
+    dataset.title,
+    dataset.summary,
+    dataset.organism,
+    dataset.platform,
+    ...(dataset.reasons || []),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase()
 
-const normalizeTopic = (topic) => {
-  if (!topic) return null
-  if (typeof topic === 'string') {
-    return { name: topic, subtopics: [] }
-  }
-  return {
-    name: topic.name || topic.title || topic.label || 'Untitled topic',
-    subtopics: Array.isArray(topic.subtopics)
-      ? topic.subtopics.map((entry) => (typeof entry === 'string' ? entry : entry.name || entry.title)).filter(Boolean)
-      : [],
-  }
+  return terms.map((term) => ({
+    term,
+    present: haystack.includes(term),
+  }))
 }
 
-const extractTopics = (payload) => {
-  if (!payload) return []
-  if (Array.isArray(payload.topics)) {
-    return payload.topics.map(normalizeTopic).filter(Boolean)
+const getQualityTier = (score) => {
+  if (score === null || score === undefined) return 'unknown'
+  if (score >= 75) return 'high'
+  if (score >= 55) return 'good'
+  return 'review'
+}
+
+const getQualityLabel = (score) => {
+  if (score === null || score === undefined) return 'Unknown'
+  if (score >= 75) return 'High quality'
+  if (score >= 55) return 'Good quality'
+  return 'Review needed'
+}
+
+const buildQualitySignal = (dataset = {}, details = {}) => {
+  const explicitScore =
+    dataset?.quality_score !== undefined && dataset?.quality_score !== null
+      ? Math.round(dataset.quality_score)
+      : null
+  if (explicitScore !== null) {
+    return {
+      score: explicitScore,
+      source: 'model',
+      tier: getQualityTier(explicitScore),
+      label: getQualityLabel(explicitScore),
+    }
   }
-  if (Array.isArray(payload.key_topics)) {
-    return payload.key_topics.map(normalizeTopic).filter(Boolean)
+
+  let score = 0
+  let signals = 0
+  const sampleCount = dataset?.sample_count || dataset?.samples || details?.sample_count
+  if (sampleCount) {
+    signals += 1
+    if (sampleCount >= 200) score += 40
+    else if (sampleCount >= 100) score += 34
+    else if (sampleCount >= 50) score += 28
+    else if (sampleCount >= 20) score += 20
+    else if (sampleCount >= 10) score += 12
+    else score += 6
   }
-  if (Array.isArray(payload.steps)) {
-    const candidates = []
-    payload.steps.forEach((step) => {
-      const observation = step?.observation
-      if (Array.isArray(observation)) {
-        observation.forEach((item) => {
-          if (item?.name || item?.title || item?.label) {
-            candidates.push(normalizeTopic(item))
-          }
-        })
-      }
-      if (Array.isArray(observation?.datasets)) {
-        observation.datasets.forEach((item) => {
-          if (item?.name || item?.title || item?.label) {
-            candidates.push(normalizeTopic(item))
-          }
-        })
-      }
-    })
-    return candidates.filter(Boolean).slice(0, 6)
+
+  const columnCount = details?.columns?.length
+  if (columnCount) {
+    signals += 1
+    if (columnCount >= 60) score += 30
+    else if (columnCount >= 30) score += 24
+    else if (columnCount >= 15) score += 18
+    else if (columnCount >= 5) score += 12
+    else score += 6
   }
-  return []
+
+  const platformCount = details?.platforms?.length || (dataset?.platform ? 1 : 0)
+  if (platformCount) {
+    signals += 1
+    score += 10
+  }
+
+  const reasonsCount = dataset?.reasons?.length || 0
+  if (reasonsCount) {
+    signals += 1
+    score += Math.min(20, reasonsCount * 4)
+  }
+
+  if (signals === 0) {
+    return { score: null, source: 'none', tier: 'unknown', label: 'Unknown' }
+  }
+
+  score = Math.min(100, score)
+  return {
+    score,
+    source: 'heuristic',
+    tier: getQualityTier(score),
+    label: getQualityLabel(score),
+  }
 }
 
 function App() {
@@ -97,6 +138,8 @@ function App() {
     .split(/[^a-z0-9]+/)
     .filter((token) => token.length > 3)
     .slice(0, 5)
+  const activeTruthVector = buildTruthVector(activeDataset, requiredTerms)
+  const activeQualitySignal = buildQualitySignal(activeDataset, activeDetails || {})
 
   const fetchVault = async () => {
     try {
@@ -346,10 +389,6 @@ function App() {
 
   return (
     <div className="app">
-      <div className="bg-orb bg-orb--one" />
-      <div className="bg-orb bg-orb--two" />
-      <div className="bg-orb bg-orb--three" />
-
       <header className="topbar">
         <div className="brand">
           <div className="brand-mark">🧬</div>
@@ -363,8 +402,14 @@ function App() {
       <main className="layout">
         <section className="workbench">
           <div className="panel-header">
-            <h2>Workbench</h2>
-            <span className="panel-meta">Title + abstract + conclusion</span>
+            <h2>Research workbench</h2>
+            <span className="panel-meta">Prompt · stage · export</span>
+          </div>
+
+          <div className="workbench-intro">
+            <p>
+              Run discovery, inspect ranked datasets, then save or download a curated bundle.
+            </p>
           </div>
 
           <form className="search-form" onSubmit={handleSearch}>
@@ -406,24 +451,6 @@ function App() {
                 disabled={savingVault || loading}
               />
             </label>
-            <div className="selection-summary">
-              <div className="selection-title">Workbench staging</div>
-              {selectedDatasetList.length === 0 ? (
-                <p className="muted">Select datasets in the results table to stage them here.</p>
-              ) : (
-                <div className="selection-list">
-                  {selectedDatasetList.map((dataset) => (
-                    <div key={dataset.id} className="selection-item">
-                      <strong>{dataset.id}</strong>
-                      <span>{dataset.title || 'Untitled dataset'}</span>
-                      <span className="muted">
-                        {selectedColumns[dataset.id]?.length || 0} columns selected
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
             {vaultNotice && <div className="vault-notice">{vaultNotice}</div>}
           </form>
 
@@ -516,86 +543,113 @@ function App() {
               ) : resultView === 'sanitized' ? (
                 <div className="agent-steps">
                   {datasets.length > 0 && (
-                    <div className="dataset-table">
-                      <div className="dataset-row header">
-                        <div>Select</div>
-                        <div>Accession</div>
-                        <div>Title</div>
-                        <div>Organism</div>
-                        <div>Samples</div>
-                        <div>Platform</div>
-                        <div>Relevance</div>
-                        <div>Actions</div>
-                      </div>
-                      {datasets.map((item, idx) => (
-                        <React.Fragment key={idx}>
-                          <div
-                            className={`dataset-row ${activeDatasetId === item.id ? 'active' : ''}`}
-                            onClick={() => loadDatasetDetails(item)}
-                          >
-                            <div onClick={(e) => e.stopPropagation()}>
-                              <input
-                                type="checkbox"
-                                checked={selectedDatasets.has(item.id)}
-                                onChange={() => toggleDataset(item.id)}
-                              />
-                            </div>
-                            <div className="mono">{item.id}</div>
-                            <div className="title">{item.title || item.id}</div>
-                            <div>{item.organism || '-'}</div>
-                            <div>{item.sample_count || item.samples || '-'}</div>
-                            <div>{item.platform || '-'}</div>
-                            <div>{item.relevance !== undefined ? `${Math.round(item.relevance * 100)}%` : '-'}</div>
-                            <div className="row-actions" onClick={(e) => e.stopPropagation()}>
-                              <button className="ghost small" type="button" onClick={() => loadDatasetDetails(item)}>
-                                Details
-                              </button>
-                              <a
-                                className="dataset-link"
-                                href={`https://www.ncbi.nlm.nih.gov/geo/download/?acc=${item.id}&format=file`}
-                                target="_blank"
-                                rel="noreferrer"
-                                title="Download dataset files"
-                              >
-                                Download
-                              </a>
-                              {item.url && (
-                                <a className="dataset-link" href={item.url} target="_blank" rel="noreferrer">
-                                  GEO
-                                </a>
-                              )}
-                            </div>
-                          </div>
-                          {activeDatasetId === item.id && (item.reasons?.length > 0 || item.summary) && (
-                            <div className="dataset-reasoning">
-                              <div className="reasoning-header">
-                                <strong>Why this dataset matches your query:</strong>
+                    <div className="dataset-table-wrap">
+                      <div className="dataset-table">
+                        <div className="dataset-row header">
+                          <div>Select</div>
+                          <div>Accession</div>
+                          <div>Title</div>
+                          <div>Organism</div>
+                          <div>Samples</div>
+                          <div>Platform</div>
+                          <div>Relevance</div>
+                          <div>Quality</div>
+                          <div>Truth</div>
+                          <div>Actions</div>
+                        </div>
+                        {datasets.map((item, idx) => (
+                          <React.Fragment key={idx}>
+                            {(() => {
+                              const truthVector = buildTruthVector(item, requiredTerms)
+                              const truthScore = truthVector.filter((entry) => entry.present).length
+                              const qualitySignal = buildQualitySignal(item, datasetDetails[item.id] || {})
+                              return (
+                                <div
+                                  className={`dataset-row ${activeDatasetId === item.id ? 'active' : ''}`}
+                                  onClick={() => loadDatasetDetails(item)}
+                                >
+                                  <div onClick={(e) => e.stopPropagation()}>
+                                    <input
+                                      type="checkbox"
+                                      checked={selectedDatasets.has(item.id)}
+                                      onChange={() => toggleDataset(item.id)}
+                                    />
+                                  </div>
+                                  <div className="mono">{item.id}</div>
+                                  <div className="title">{item.title || item.id}</div>
+                                  <div>{item.organism || '-'}</div>
+                                  <div>{item.sample_count || item.samples || '-'}</div>
+                                  <div>{item.platform || '-'}</div>
+                                  <div>
+                                    {item.relevance !== undefined
+                                      ? `${Math.min(Math.round(item.relevance * 100), 100)}%`
+                                      : '-'}
+                                  </div>
+                                  <div>
+                                    {qualitySignal.score === null ? (
+                                      <span className="quality-pill quality-pill--unknown">Unknown</span>
+                                    ) : (
+                                      <span className={`quality-pill quality-pill--${qualitySignal.tier}`}>
+                                        {qualitySignal.label.split(' ')[0]} {Math.min(qualitySignal.score, 100)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="truth-score">
+                                    {truthVector.length ? `${truthScore}/${truthVector.length}` : '-'}
+                                  </div>
+                                  <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+                                    <button className="ghost small" type="button" onClick={() => loadDatasetDetails(item)}>
+                                      Details
+                                    </button>
+                                    <a
+                                      className="dataset-link"
+                                      href={`https://www.ncbi.nlm.nih.gov/geo/download/?acc=${item.id}&format=file`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      title="Download dataset files"
+                                    >
+                                      Download
+                                    </a>
+                                    {item.url && (
+                                      <a className="dataset-link" href={item.url} target="_blank" rel="noreferrer">
+                                        GEO
+                                      </a>
+                                    )}
+                                  </div>
+                                </div>
+                              )
+                            })()}
+                            {activeDatasetId === item.id && (item.reasons?.length > 0 || item.summary) && (
+                              <div className="dataset-reasoning">
+                                <div className="reasoning-header">
+                                  <strong>Why this dataset matches your query:</strong>
+                                </div>
+                                {item.reasons?.length > 0 && (
+                                  <ul className="reasoning-list">
+                                    {item.reasons.map((reason, ridx) => (
+                                      <li key={ridx}>{reason}</li>
+                                    ))}
+                                  </ul>
+                                )}
+                                {item.summary && (
+                                  <div className="reasoning-summary">
+                                    <strong>Summary:</strong>
+                                    <p>{item.summary.substring(0, 300)}...</p>
+                                  </div>
+                                )}
+                                {item.quality_score !== undefined && (
+                                  <div className="reasoning-quality">
+                                    <strong>Quality Score:</strong> {Math.min(item.quality_score, 100)}/100
+                                    {item.quality_score >= 70 && ' - High quality dataset'}
+                                    {item.quality_score >= 50 && item.quality_score < 70 && ' - Good quality dataset'}
+                                    {item.quality_score < 50 && ' - Review carefully'}
+                                  </div>
+                                )}
                               </div>
-                              {item.reasons?.length > 0 && (
-                                <ul className="reasoning-list">
-                                  {item.reasons.map((reason, ridx) => (
-                                    <li key={ridx}>{reason}</li>
-                                  ))}
-                                </ul>
-                              )}
-                              {item.summary && (
-                                <div className="reasoning-summary">
-                                  <strong>Summary:</strong>
-                                  <p>{item.summary.substring(0, 300)}...</p>
-                                </div>
-                              )}
-                              {item.quality_score !== undefined && (
-                                <div className="reasoning-quality">
-                                  <strong>Quality Score:</strong> {item.quality_score}/100
-                                  {item.quality_score >= 70 && ' - High quality dataset'}
-                                  {item.quality_score >= 50 && item.quality_score < 70 && ' - Good quality dataset'}
-                                  {item.quality_score < 50 && ' - Review carefully'}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </React.Fragment>
-                      ))}
+                            )}
+                          </React.Fragment>
+                        ))}
+                      </div>
                     </div>
                   )}
                   {datasets.length === 0 && (
@@ -650,6 +704,71 @@ function App() {
             </div>
           ) : (
             <div className="detail-content">
+              <div className="detail-quality">
+                <h4>Data quality signals</h4>
+                <div className="quality-score">
+                  {activeQualitySignal.score === null ? (
+                    <span className="quality-pill quality-pill--unknown">Unknown</span>
+                  ) : (
+                    <span className={`quality-pill quality-pill--${activeQualitySignal.tier}`}>
+                      {activeQualitySignal.label}
+                    </span>
+                  )}
+                  {activeQualitySignal.score !== null && (
+                    <span>
+                      <strong>{Math.min(activeQualitySignal.score, 100)}</strong>/100
+                    </span>
+                  )}
+                  <span className="quality-hint">
+                    {activeQualitySignal.source === 'model'
+                      ? 'Model score'
+                      : activeQualitySignal.source === 'heuristic'
+                        ? 'Heuristic score'
+                        : 'No signal yet'}
+                  </span>
+                </div>
+                {activeQualitySignal.score !== null && (
+                  <div className="quality-meter">
+                    <div
+                      className="quality-bar"
+                      style={{ width: `${Math.min(activeQualitySignal.score, 100)}%` }}
+                    />
+                  </div>
+                )}
+                <div className="quality-meta">
+                  <div>
+                    <strong>Sample count:</strong> {activeDetails?.sample_count || activeDataset?.sample_count || 'Unknown'}
+                  </div>
+                  <div>
+                    <strong>Metadata columns:</strong>{' '}
+                    {activeDetails?.columns?.length ? `${activeDetails.columns.length} detected` : 'Not yet parsed'}
+                  </div>
+                  <div>
+                    <strong>Platforms:</strong>{' '}
+                    {activeDetails?.platforms?.length
+                      ? activeDetails.platforms.join(', ')
+                      : activeDataset?.platform || 'Unknown'}
+                  </div>
+                </div>
+              </div>
+              <div className="detail-truth">
+                <h4>Truth vector</h4>
+                {activeTruthVector.length === 0 ? (
+                  <p className="muted">No required terms inferred from the query yet.</p>
+                ) : (
+                  <div className="truth-grid">
+                    {activeTruthVector.map((entry) => (
+                      <div
+                        key={entry.term}
+                        className={`truth-item ${entry.present ? 'truth-item--on' : 'truth-item--off'}`}
+                      >
+                        <span>{entry.term}</span>
+                        <strong>{entry.present ? 'Present' : 'Missing'}</strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
               {activeDataset?.reasons?.length > 0 && (
                 <div className="detail-reasoning-card">
                   <h4>Why this dataset is relevant:</h4>

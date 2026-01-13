@@ -1,0 +1,16 @@
+Neo4j bulk import strategy (for millions of nodes):
+
+1) Export CSV for each node type and relationship type.
+2) Stop Neo4j and run `neo4j-admin database import full`.
+3) Restart Neo4j and re-create indexes/constraints.
+
+Example:
+neo4j-admin database import full \
+  --nodes=Paper=paper.csv \
+  --nodes=Dataset=dataset.csv \
+  --nodes=Concept=concept.csv \
+  --relationships=MENTIONS=mentions.csv \
+  --relationships=AUTHORED=authored.csv \
+  --overwrite-destination
+
+For now, we use batched Cypher + fulltext indexes, which is OK for tens of thousands.

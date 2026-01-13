@@ -1,0 +1,9 @@
+lung adenocarcinoma
+breast cancer
+glioblastoma
+alzheimers disease
+parkinsons disease
+diabetes mellitus
+cardiovascular disease
+immune checkpoint
+single cell rna seq

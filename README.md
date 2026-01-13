@@ -58,6 +58,30 @@ Your system has these local models available:
 ✅ PostgreSQL (localhost:5432)
 ✅ Ollama (localhost:11434)
 
+### Graph Configuration
+- `GRAPH_SEARCH_ENABLED=true` (graph-first search)
+- `GRAPH_RANKER_ENABLED=true` (use graph ranking before Rust)
+- `GRAPH_CACHE_TTL=60` (seconds to cache graph queries)
+- `LLM_TIMEOUT=60` (seconds for local LLM calls)
+- `CURRENT_YEAR=2025` (used for date filters)
+- `ONTOLOGY_DICTS=` (comma-separated JSONL dictionaries)
+- `ONTOLOGY_MATCHER=aho` (use Aho-Corasick matcher if available)
+- `ONTOLOGY_MIN_TERM_LEN=3` (ignore very short terms)
+- `METRICS_ENABLED=true` (collect latency metrics)
+- `METRICS_WINDOW=500` (rolling window size)
+- `EMBEDDINGS_ENABLED=false` (store embeddings during ingest)
+- `VECTOR_SEARCH_ENABLED=false` (enable vector search in Neo4j)
+- `EMBEDDING_MODEL=nomic-embed-text` (Ollama embedding model)
+- `EMBEDDING_MAX_CHARS=4000` (truncate text for embeddings)
+- `PUBMED_EFETCH_ENABLED=true` (fetch abstract + conclusion from PubMed XML)
+- `PMC_EFETCH_ENABLED=false` (fetch open-access full text from PMC)
+- `PMC_EFETCH_LIMIT=20` (max PMC full texts per run)
+- `ONTOLOGY_MATCH_MAX_CHARS=12000` (truncate long text for ontology matching)
+- `PAPER_FT_INDEX=paper_fulltext_v3` (full-text index for papers)
+- `DATASET_CITATIONS_ENABLED=false` (attach citing paper metadata to datasets)
+- `DATASET_CITATIONS_LIMIT=5` (max citing papers per dataset)
+- `PAPER_SECTION_BOOST=true` (boost papers with query matches in abstract/conclusion/results/methods)
+
 ### Services Ready to Start
 ⏳ Redis (localhost:6379) - Start with Docker
 ⏳ Neo4j (localhost:7687) - Start with Docker
@@ -65,6 +89,7 @@ Your system has these local models available:
 ⏳ Rust Service (localhost:8082)
 ⏳ AI Orchestrator (localhost:8084)
 ⏳ React Frontend (localhost:5173)
+⏳ Graph Ingest (PubMed/GEO/SRA → Neo4j)
 
 ## Quick Start Guide
 
@@ -130,6 +155,49 @@ curl -X POST http://localhost:8084/workflow/execute \
   -d '{"question": "Find datasets about Parkinson disease"}'
 ```
 
+### 3c. Graph Search (Neo4j)
+```bash
+curl -X POST http://localhost:8084/graph/search \
+  -H "Content-Type: application/json" \
+  -d '{"query": "lung adenocarcinoma", "limit": 50}'
+
+curl -X POST http://localhost:8084/literature/meta \
+  -H "Content-Type: application/json" \
+  -d '{"query": "TGF-beta signaling EMT lung adenocarcinoma", "limit": 1000}'
+```
+
+Note: Apply `infra/neo4j/schema.cypher` after updates to keep full-text indexes current.
+Note: Enable `EMBEDDINGS_ENABLED=true` during ingest and `VECTOR_SEARCH_ENABLED=true` to activate semantic vector search.
+
+### Graph Monitoring (Neo4j)
+```bash
+cat /home/vsam/ontexa/infra/neo4j/monitoring.cypher | docker exec -i ontexa-neo4j-1 cypher-shell -u neo4j -p ontexa_secure_password
+```
+
+### 3d. Discovery (Meta-analysis + Datasets)
+```bash
+curl -X POST http://localhost:8084/discovery/execute \
+  -H "Content-Type: application/json" \
+  -d '{"hypothesis": "TGF-beta signaling promotes EMT in lung adenocarcinoma", "dataset_limit": 50, "paper_limit": 1000}'
+```
+
+### 3e. Latency Metrics
+```bash
+curl http://localhost:8084/metrics/latency
+```
+
+### 3f. Latency Alert (Cron)
+```bash
+chmod +x /home/vsam/ontexa/scripts/schedule-metrics.sh
+THRESHOLD_MS=1000 PATH_TO_CHECK=/discovery/execute /home/vsam/ontexa/scripts/schedule-metrics.sh
+```
+
+### 3g. Ingest Cron (Daily)
+```bash
+chmod +x /home/vsam/ontexa/scripts/schedule-ingest.sh
+/home/vsam/ontexa/scripts/schedule-ingest.sh
+```
+
 ### 3b. Track 1: Compound Prediction (Hackathon)
 Input format: **protein name** (expandable later).
 
@@ -170,6 +238,10 @@ Open browser to: http://localhost:5173
 │   └── target/release/ranker-rust
 ├── services/
 │   └── ai_orchestrator/         # Python AI orchestrator
+│       ├── requirements.txt
+│       └── main.py
+│   └── graph_ingest/            # PubMed/GEO/SRA → Neo4j ingest
+│       ├── README.md
 │       ├── requirements.txt
 │       └── main.py
 ├── logs/                        # Service logs
